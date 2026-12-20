@@ -31,6 +31,7 @@ let typingTimer: ReturnType<typeof setTimeout> | undefined;
 let toastTimer: ReturnType<typeof setTimeout> | undefined;
 const pawnButtons = new Map<string, HTMLButtonElement>();
 const visualPawns = new Map<string, { fromX: number; fromY: number; toX: number; toY: number; startedAt: number; duration: number }>();
+const movementDurations = { player: 160, npc: 1000 / 6, follower: 1000 / 6 };
 const speechBubbles = new Map<string, { text: string; expiresAt: number }>();
 let lastObservedMessageId = 0;
 
@@ -89,13 +90,20 @@ function syncVisualPawns(next: WorldState, now: number): void {
     }
     if (existing.toX === pawn.x && existing.toY === pawn.y) continue;
     const current = visualPosition(pawn.id, now);
+    const dx = Math.abs(pawn.x - existing.toX);
+    const dy = Math.abs(pawn.y - existing.toY);
+    const diagonal = dx > 0 && dy > 0;
+    const segmentLength = Math.max(dx, dy);
     visualPawns.set(pawn.id, {
       fromX: current.x,
       fromY: current.y,
       toX: pawn.x,
       toY: pawn.y,
       startedAt: now,
-      duration: pawn.isPlayer ? 145 : pawn.following ? 280 : 600,
+      // Match the server step cadence so adjacent segments join without a pause.
+      duration: pawn.isPlayer
+        ? movementDurations.player
+        : (pawn.following ? movementDurations.follower : movementDurations.npc) * segmentLength * (diagonal ? 1.2 : 1),
     });
   }
 }
@@ -105,7 +113,9 @@ function visualPosition(id: string, now: number): { x: number; y: number } {
   const pawn = state?.pawns.find((entry) => entry.id === id);
   if (!visual) return pawn ? { x: pawn.x, y: pawn.y } : { x: 0, y: 0 };
   if (visual.duration === 0) return { x: visual.toX, y: visual.toY };
-  const progress = Math.min(1, Math.max(0, (now - visual.startedAt) / visual.duration));
+  const linear = Math.min(1, Math.max(0, (now - visual.startedAt) / visual.duration));
+  // Keep a constant velocity through intermediate cells.
+  const progress = linear;
   return {
     x: visual.fromX + (visual.toX - visual.fromX) * progress,
     y: visual.fromY + (visual.toY - visual.fromY) * progress,

@@ -12,12 +12,13 @@ export class Game {
   private timer: NodeJS.Timeout | undefined;
   private thinking = new Set<string>();
   private lastPlayerStep = 0;
-  private lastNpcSteps = new Map<string, number>();
+  private npcSegmentEnds = new Map<string, number>();
   private routineIndexes = new Map<string, number>();
   private destinationActivities = new Map<string, string>();
   private nextFollowPaths = new Map<string, number>();
   private typing = false;
   private lastBroadcast = 0;
+  private lastWorldTick = 0;
   private currentTurn = 0;
   private currentPlayerText = "";
   private actionTurn = 0;
@@ -44,7 +45,7 @@ export class Game {
   }
 
   start(): void {
-    this.timer = setInterval(() => this.tick(), 250);
+    this.timer = setInterval(() => this.tick(), 50);
   }
 
   stop(): void {
@@ -565,7 +566,10 @@ export class Game {
 
   private tick(): void {
     const now = Date.now();
-    this.db.tick();
+    if (now - this.lastWorldTick >= 250) {
+      this.db.tick();
+      this.lastWorldTick = now;
+    }
     this.db.closeExpiredDialogues(now, 60_000);
     const dialogue = this.db.dialogue();
     const pawns = this.db.pawns();
@@ -589,16 +593,42 @@ export class Game {
       if (npc.waitingSince !== null || dialogue?.members.includes(npc.id) || now < npc.engagedUntil || this.thinking.has(npc.id)) continue;
       if (npc.followTargetId) this.updateFollow(npc, now);
       if (npc.path.length) {
-        const stepDelay = npc.followTargetId ? 300 : 650;
-        if (now - (this.lastNpcSteps.get(npc.id) ?? 0) >= stepDelay) {
-          this.step(npc, now);
-          this.lastNpcSteps.set(npc.id, now);
-        }
+        if (now >= (this.npcSegmentEnds.get(npc.id) ?? 0)) this.advanceNpcSegment(npc, now);
       } else if (!npc.followTargetId && now >= npc.nextPlanAt) {
         this.planRoutine(npc, now);
       }
     }
-    if (now - this.lastBroadcast >= 1000) this.emit();
+    if (now - this.lastBroadcast >= 200) this.emit();
+  }
+
+  private advanceNpcSegment(npc: PawnRecord, now: number): void {
+    const first = npc.path[0];
+    if (!first || !this.canEnter(first, npc.id)) {
+      this.db.setPath(npc.id, []);
+      this.db.setActivity(npc.id, "Ищет другой путь", now + 1000);
+      return;
+    }
+    const dx = first.x - npc.x;
+    const dy = first.y - npc.y;
+    let end = first;
+    let count = 1;
+    while (count < npc.path.length) {
+      const next = npc.path[count];
+      if (next.x - end.x !== dx || next.y - end.y !== dy || !this.canEnter(next, npc.id)) break;
+      end = next;
+      count++;
+    }
+    const duration = count * (1000 / 6) * (dx !== 0 && dy !== 0 ? 1.2 : 1);
+    const previousEnd = this.npcSegmentEnds.get(npc.id);
+    const startedAt = previousEnd && now - previousEnd < 100 ? previousEnd : now;
+    this.npcSegmentEnds.set(npc.id, startedAt + duration);
+    this.db.move(npc.id, end, npc.path.slice(count));
+    if (count === npc.path.length) {
+      const activity = this.destinationActivities.get(npc.id) ?? "Осматривается";
+      this.db.setActivity(npc.id, activity, now + duration + 6000);
+      this.destinationActivities.delete(npc.id);
+    }
+    this.emit();
   }
 
   private updateFollow(npc: PawnRecord, now: number): void {
