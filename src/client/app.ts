@@ -589,9 +589,12 @@ async function sendAdminCommand(): Promise<void> {
   pendingAdminRequest = text;
   adminInput.value = "";
   addAdminMessage("user", text);
+  addAdminMessage("system", "Анализирую запрос и подбираю инструменты…");
   adminThinking.hidden = false;
   try {
-    const result = await api<{ ok: boolean; message: string; requiresConfirmation?: boolean; confirmationId?: string }>("/api/admin", { text });
+    const result = await api<{ ok: boolean; message: string; requiresConfirmation?: boolean; confirmationId?: string; steps?: string[] }>("/api/admin", { text });
+    for (const step of result.steps ?? []) addAdminMessage("system", `ИИ: ${step}`);
+    addAdminMessage("system", result.requiresConfirmation ? "План готов. Ожидаю подтверждение операции." : "Проверяю результат операции…");
     addAdminMessage("ai", result.message);
     if (result.requiresConfirmation && result.confirmationId) {
       pendingConfirmationId = result.confirmationId;
@@ -611,6 +614,7 @@ async function answerAdminConfirmation(accepted: boolean): Promise<void> {
   const confirmationId = pendingConfirmationId;
   pendingConfirmationId = null;
   adminConfirmation.hidden = true;
+  addAdminMessage("system", accepted ? "Выполняю подтверждённую операцию…" : "Отменяю операцию…");
   try {
     const result = await api<{ ok: boolean; message: string }>("/api/admin/confirm", { confirmationId, accepted });
     addAdminMessage("ai", result.message);

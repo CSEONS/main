@@ -412,15 +412,39 @@ export class Game {
     return true;
   }
 
-  async prepareAdminCommand(rawText: string): Promise<{ ok: boolean; message: string; requiresConfirmation?: boolean; confirmationId?: string }> {
+  async prepareAdminCommand(rawText: string): Promise<{ ok: boolean; message: string; requiresConfirmation?: boolean; confirmationId?: string; steps?: string[] }> {
     let text = rawText.trim().slice(0, 500);
     if (!text) return { ok: false, message: "Введите админ-команду" };
     this.log("admin", `Запрос: ${text}`);
-    text = await this.ai.interpretAdminCommand(text);
+    const steps: string[] = [];
+    text = await this.ai.interpretAdminCommand(
+      text,
+      (tool, args) => tool === "list_npcs" ? this.searchNpcs(args) : null,
+      (step) => { steps.push(step); this.log("admin", step); this.emit(); },
+    );
     const normalized = text.toLocaleLowerCase("ru");
     const intent = JSON.parse(text) as { tool?: string; args?: Record<string, unknown> };
     if (!intent.tool || !intent.args) return { ok: false, message: "AI не выбрал системный инструмент." };
-    return this.prepareAdminTool(intent.tool, intent.args);
+    this.log("ai_tool", `admin.tool=${intent.tool} args=${JSON.stringify(intent.args).slice(0, 500)}`);
+    // list_npcs is a read step, not a valid final result for a mutation request.
+    // The model may stop after that call, so resolve the common delete-by-filter
+    // case deterministically in the orchestrator.
+    if (intent.tool === "list_npcs" && /\b(удал|уничтож|убер)/i.test(rawText)) {
+      const source = rawText.toLocaleLowerCase("ru");
+      const npcs = this.db.pawns().filter((pawn) => {
+        if (pawn.isPlayer) return false;
+        if (/\b(ник|имя|назван)/i.test(source) && /нпс|npc/i.test(source)) {
+          return pawn.officialName.toLocaleLowerCase("ru").includes("нпс")
+            || this.db.label(pawn.id).toLocaleLowerCase("ru").includes("нпс");
+        }
+        return false;
+      });
+      if (npcs.length) {
+        this.log("ai_tool", `admin.delete_npcs ids=${JSON.stringify(npcs.map((npc) => npc.id))} (orchestrated after list_npcs)`);
+        return { ...(this.prepareAdminTool("delete_npcs", { ids: npcs.map((npc) => npc.id) })), steps };
+      }
+    }
+    return { ...(this.prepareAdminTool(intent.tool, intent.args)), steps };
     let preview = text;
     const nearest = /(?:ближайш\w*|самого близкого).*?(?:нпс|npc|персонаж)/i.test(normalized) || /(?:удали|уничтожь|убери).*?(?:ближайш\w*)/i.test(normalized);
     if (nearest && /удал|уничтож|убер/.test(normalized)) {

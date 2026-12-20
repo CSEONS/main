@@ -211,7 +211,7 @@ export class AiService {
 
   constructor(private config: Config, private db: NovaDatabase, private bridge: AgentBridge) {}
 
-  async interpretAdminCommand(text: string): Promise<string> {
+  async interpretAdminCommand(text: string, runReadTool?: (name: string, args: Record<string, unknown>) => string | null, onStep?: (text: string) => void): Promise<string> {
     if (!this.enabled) return text;
     const adminTools: any[] = [
       { type: "function", function: { name: "list_npcs", description: "Получить список всех NPC или отфильтровать его по параметрам. Используй для вопросов «какие NPC», «все NPC», «найди NPC».", parameters: { type: "object", properties: { query: { type: "string", description: "Общий поиск по имени, ID, заметке, описанию, внешности, характеру, стилю речи или занятию" }, name: { type: "string" }, id: { type: "string" }, descriptor: { type: "string" }, appearance: { type: "string" }, personality: { type: "string" }, speechStyle: { type: "string" }, activity: { type: "string" }, note: { type: "string" }, x: { type: "integer" }, y: { type: "integer" }, maxDistance: { type: "number", description: "Максимальное расстояние от игрока" }, limit: { type: "integer", minimum: 1, maximum: 100 } } } } },
@@ -227,14 +227,23 @@ export class AiService {
       { type: "function", function: { name: "close_dialogue", description: "Закрыть текущий диалог после подтверждения.", parameters: { type: "object", properties: {} } } },
       { type: "function", function: { name: "create_quest", description: "Создать квест для NPC после подтверждения.", parameters: { type: "object", properties: { target: { type: "string" }, title: { type: "string" }, details: { type: "string" } }, required: ["target", "title", "details"] } } },
     ];
-    const message = await this.completion(this.config.model, [
+    const messages: CompletionMessage[] = [
       { role: "system", content: "Ты AI-администратор игровой отладки. Для запроса, который меняет объекты, выполни полный цикл: сначала получи данные, проанализируй результат, затем вызови инструмент изменения. Не завершай ответ после list_npcs, если задача ещё не выполнена. Для удаления по фильтру используй delete_npcs с ids найденных объектов. Не возвращай текстовую команду и не выполняй действие сам." },
       { role: "user", content: text },
-    ], adminTools, 0.1);
-    const call = message.tool_calls?.[0];
-    if (!call) throw new Error("AI-администратор не выбрал системный tool");
-    const args = JSON.parse(call.function.arguments) as Record<string, unknown>;
-    return JSON.stringify({ tool: call.function.name, args });
+    ];
+    for (let step = 0; step < 8; step += 1) {
+      const message = await this.completion(this.config.model, messages, adminTools, 0.1);
+      const call = message.tool_calls?.[0];
+      if (!call) throw new Error("AI-администратор не выбрал системный tool");
+      const args = JSON.parse(call.function.arguments) as Record<string, unknown>;
+      onStep?.(`Шаг ${step + 1}: ${call.function.name}`);
+      if (!runReadTool || call.function.name !== "list_npcs") return JSON.stringify({ tool: call.function.name, args });
+      const result = runReadTool(call.function.name, args);
+      if (result === null) return JSON.stringify({ tool: call.function.name, args });
+      messages.push({ role: "assistant", content: message.content, tool_calls: message.tool_calls });
+      messages.push({ role: "tool", content: result, tool_call_id: call.id });
+    }
+    throw new Error("AI-администратор превысил лимит шагов");
   }
 
   get enabled(): boolean {
