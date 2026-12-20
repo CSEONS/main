@@ -125,8 +125,7 @@ export class Game {
     const player = this.db.pawn("player");
     const path = this.pathFor(player, point);
     if (!path.length) return false;
-    this.db.setPath("player", path);
-    this.lastPlayerStep = 0;
+    this.db.move("player", path.at(-1)!, []);
     this.emit();
     return true;
   }
@@ -574,7 +573,9 @@ export class Game {
     const dialogue = this.db.dialogue();
     const pawns = this.db.pawns();
     const player = pawns.find((pawn) => pawn.isPlayer)!;
-    if (player.path.length && now - this.lastPlayerStep >= 160) {
+    const playerNext = player.path[0];
+    const playerDelay = playerNext && playerNext.x !== player.x && playerNext.y !== player.y ? (1000 / 3) * 1.2 : 1000 / 3;
+    if (player.path.length && now - this.lastPlayerStep >= playerDelay) {
       this.step(player, now);
       this.lastPlayerStep = now;
     }
@@ -593,12 +594,25 @@ export class Game {
       if (npc.waitingSince !== null || dialogue?.members.includes(npc.id) || now < npc.engagedUntil || this.thinking.has(npc.id)) continue;
       if (npc.followTargetId) this.updateFollow(npc, now);
       if (npc.path.length) {
-        if (now >= (this.npcSegmentEnds.get(npc.id) ?? 0)) this.advanceNpcSegment(npc, now);
+        this.teleportNpcToDestination(npc, now);
       } else if (!npc.followTargetId && now >= npc.nextPlanAt) {
         this.planRoutine(npc, now);
       }
     }
     if (now - this.lastBroadcast >= 200) this.emit();
+  }
+
+  private teleportNpcToDestination(npc: PawnRecord, now: number): void {
+    const destination = npc.path.at(-1);
+    if (!destination || !this.canEnter(destination, npc.id)) {
+      this.db.setPath(npc.id, []);
+      return;
+    }
+    this.db.move(npc.id, destination, []);
+    const activity = this.destinationActivities.get(npc.id) ?? "Осматривается";
+    this.db.setActivity(npc.id, activity, now + 6000);
+    this.destinationActivities.delete(npc.id);
+    this.emit();
   }
 
   private advanceNpcSegment(npc: PawnRecord, now: number): void {

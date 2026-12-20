@@ -31,7 +31,6 @@ let typingTimer: ReturnType<typeof setTimeout> | undefined;
 let toastTimer: ReturnType<typeof setTimeout> | undefined;
 const pawnButtons = new Map<string, HTMLButtonElement>();
 const visualPawns = new Map<string, { fromX: number; fromY: number; toX: number; toY: number; startedAt: number; duration: number }>();
-const movementDurations = { player: 160, npc: 1000 / 6, follower: 1000 / 6 };
 const speechBubbles = new Map<string, { text: string; expiresAt: number }>();
 let lastObservedMessageId = 0;
 
@@ -89,21 +88,13 @@ function syncVisualPawns(next: WorldState, now: number): void {
       continue;
     }
     if (existing.toX === pawn.x && existing.toY === pawn.y) continue;
-    const current = visualPosition(pawn.id, now);
-    const dx = Math.abs(pawn.x - existing.toX);
-    const dy = Math.abs(pawn.y - existing.toY);
-    const diagonal = dx > 0 && dy > 0;
-    const segmentLength = Math.max(dx, dy);
     visualPawns.set(pawn.id, {
-      fromX: current.x,
-      fromY: current.y,
+      fromX: pawn.x,
+      fromY: pawn.y,
       toX: pawn.x,
       toY: pawn.y,
       startedAt: now,
-      // Match the server step cadence so adjacent segments join without a pause.
-      duration: pawn.isPlayer
-        ? movementDurations.player
-        : (pawn.following ? movementDurations.follower : movementDurations.npc) * segmentLength * (diagonal ? 1.2 : 1),
+      duration: 0,
     });
   }
 }
